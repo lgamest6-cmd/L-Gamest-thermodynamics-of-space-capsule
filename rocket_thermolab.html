@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>מיסת ההחזרה — מודל תרמי דו-צמתי (גרסה משופרת)</title>
+<style>
+  :root{--bg:#071026;--card:#0b1220;--accent:#06b6d4;--muted:#9aa4b2}
+  *{box-sizing:border-box}
+  body{font-family:system-ui, -apple-system, 'Segoe UI', Roboto, Arial; margin:0; padding:12px; background:linear-gradient(180deg,#071026 0%, #081426 80%); color:#e8f1fb; overflow-x:hidden}
+  header{text-align:center;margin-bottom:8px}
+  h1{font-size:18px;margin:0 0 6px}
+  .layout{display:flex;flex-direction:column;gap:10px}
+  .panel{background:rgba(255,255,255,0.04);padding:10px;border-radius:10px}
+  label{font-size:13px;color:var(--muted);display:block;margin-top:8px}
+  input[type=range]{width:100%}
+  button{background:var(--accent);border:0;padding:9px 12px;border-radius:8px;color:#042028;cursor:pointer;width:100%;margin-top:8px}
+  canvas{width:100%;height:auto;background:#fff;border-radius:8px;margin-top:10px}
+  .telemetry{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:6px;margin-top:8px;font-size:14px}
+  .stat{background:rgba(255,255,255,0.05);padding:8px;border-radius:8px;text-align:center;color:#042028}
+  .warning{color:#ff8a80;font-weight:700;margin-top:8px;text-align:center}
+  footer{text-align:center;margin-top:10px;color:var(--muted);font-size:12px}
+  .small{font-size:12px;color:var(--muted)}
+</style>
+</head>
+<body>
+<header>
+  <h1>מיסת ההחזרה — מודל תרמי דו-צמתי (משופר)</h1>
+  <div class="small">הסימולציה מחשבת לחץ פנימי/חיצוני ומסגות מבניות לפי משתנים תרמודינמיים</div>
+</header>
+
+<div class="layout">
+  <div class="panel">
+    <h3 style="margin:0">בקרה</h3>
+
+    <label>רדיוס קפסולה (m) <span id="radiusVal">2.5</span></label>
+    <input id="radius" type="range" min="0.8" max="5" step="0.1" value="2.5">
+
+    <label>עובי דופן (m) <span id="thicknessVal">0.05</span></label>
+    <input id="thickness" type="range" min="0.005" max="0.2" step="0.001" value="0.05">
+
+    <label>חומר - חוזק מתיחה משוער σ_y (MPa) <span id="yieldVal">250</span></label>
+    <input id="yield" type="range" min="50" max="800" step="1" value="250">
+
+    <label>קבליות חום של הדופן (k, W/m·K) <span id="kVal">25</span></label>
+    <input id="k" type="range" min="0.1" max="200" step="0.1" value="25">
+
+    <label>כוח קירור פנימי (W) <span id="coolVal">4000</span></label>
+    <input id="cooling" type="range" min="0" max="40000" step="100" value="4000">
+
+    <label>כמות גז (mol) <span id="gasVal">50</span></label>
+    <input id="gas" type="range" min="5" max="400" step="1" value="50">
+
+    <label>מהירות (m/s) <span id="velVal">7800</span></label>
+    <input id="velocity" type="range" min="2000" max="12000" step="50" value="7800">
+
+    <label>טמפ' פנימית התחלית (°C) <span id="tempInitVal">20</span></label>
+    <input id="tempInit" type="range" min="-50" max="60" step="1" value="20">
+
+    <button id="startBtn">▶ התחל סימולציה</button>
+    <button id="pauseBtn" style="background:#4b5563;color:#fff">⏸ השהה/המשך</button>
+    <button id="resetBtn" style="background:#9aa4b2;color:#071026">🔄 אפס</button>
+
+    <div class="small" style="margin-top:8px">הערה: ניתן לשנות חוזק החומר (MPa) כדי לראות השפעה על כישלון מבני.</div>
+  </div>
+
+  <div class="panel">
+    <h3 style="margin:0">דשבורד</h3>
+    <canvas id="chart" width="360" height="200"></canvas>
+    <div class="telemetry">
+      <div class="stat">גובה: <div id="altVal">120000</div> m</div>
+      <div class="stat">מהירות: <div id="velDisplay">7800</div> m/s</div>
+      <div class="stat">טמפ׳ פנימית: <div id="tempDisplay">20</div> °C</div>
+      <div class="stat">לחץ פנימי: <div id="pIntDisplay">0</div> Pa</div>
+      <div class="stat">לחץ חיצוני (סטגנציה): <div id="pExtDisplay">0</div> Pa</div>
+      <div class="stat">מאמץ דופן (Hoop σ): <div id="hoopDisplay">0</div> Pa</div>
+    </div>
+    <div class="warning" id="statusMsg">סטטוס: מוכן</div>
+  </div>
+</div>
+
+<footer>© L Gamest — הדמיה לימודית בלבד</footer>
+
+<script>
+// קבועים
+const Rgas = 8.314462618; // J/(mol·K)
+const rho0 = 1.225; // kg/m^3 sea level
+const H = 8500; // scale height
+const cpAir = 1005; // J/(kg·K)
+const sigmaSB = 5.670374419e-8; // Stefan-Boltzmann
+
+// state
+let running=false, time=0;
+let alt = 120000; // m
+
+// elements
+const el=(id)=>document.getElementById(id);
+const inputs = ['radius','thickness','yield','k','cooling','gas','velocity','tempInit'];
+inputs.forEach(id=>{ const e=el(id); e.addEventListener('input',updateUI); });
+
+// chart
+const canvas = el('chart'); const ctx = canvas.getContext('2d');
+
+function updateUI(){
+  el('radiusVal').textContent = el('radius').value;
+  el('thicknessVal').textContent = parseFloat(el('thickness').value).toFixed(3);
+  el('kVal').textContent = el('k').value;
+  el('coolVal').textContent = el('cooling').value;
+  el('gasVal').textContent = el('gas').value;
+  el('velVal').textContent = el('velocity').value;
+  el('tempInitVal').textContent = el('tempInit').value;
+  el('yieldVal').textContent = el('yield').value;
+}
+updateUI();
+
+// initial thermal states
+let T_gas = parseFloat(el('tempInit').value) + 273.15; // K
+let T_shell = T_gas; // assume equal initially
+
+function densityAt(h){ return rho0 * Math.exp(-h/H); }
+
+function simulateStep(dt){
+  // read inputs
+  const R = parseFloat(el('radius').value);
+  const t = parseFloat(el('thickness').value);
+  const n = parseFloat(el('gas').value);
+  const v = parseFloat(el('velocity').value);
+  const Qcool = parseFloat(el('cooling').value);
+  const k = parseFloat(el('k').value);
+  const materialYield = parseFloat(el('yield').value) * 1e6; // MPa to Pa
+
+  const area = Math.PI * R*R; // frontal area
+  const V = (4/3)*Math.PI*R*R*R; // volume
+
+  // atmosphere
+  const rho = densityAt(alt);
+  const T_amb = 220 + 273.15 * Math.exp(-alt/100000); // rough ambient (not critical)
+
+  // stagnation pressure (approx) and stagnation temperature
+  const p_stag = 0.5 * rho * v*v; // dynamic pressure, Pa (order of magnitude)
+  const T_stag = T_amb + v*v/(2*cpAir);
+
+  // convective heat transfer estimate: q_conv = h * A_surf * (T_stag - T_shell)
+  // use empirical h ~ C * rho^0.5 * v^1.5, simplified
+  const h = 50 * Math.pow(rho/1.225,0.5) * Math.pow(v/1000,1.5); // W/m2K (very rough)
+  const A_surf = 4*Math.PI*R*R; // surface area of sphere
+  const q_conv = h * A_surf * Math.max(0, T_stag - T_shell);
+
+  // conduction through shell: Q_cond = (k*A/thickness) * (T_shell - T_gas)
+  const A_cross = 4*Math.PI*R*R; // area for conduction ~ surface
+  const Rth = t / (k * A_cross + 1e-12);
+  const q_cond = (T_shell - T_gas) / Rth;
+
+  // radiation from shell to space (approx. environment at T_amb)
+  const emissivity = 0.8;
+  const q_rad = emissivity * sigmaSB * A_surf * (Math.pow(T_shell,4) - Math.pow(T_amb,4));
+
+  // gas internal energy change: m_gas * cv * dT_gas/dt = q_cond - P dV/dt (neglect work term complexity here)
+  // assume gas mass = n*Mair (approx using mean molar mass 0.029 kg/mol)
+  const Mair = 0.029; // kg/mol
+  const m_gas = n * Mair;
+  const cv = 718; // J/(kg K) for diatomic approx (const vol)
+  const dTg = (q_cond) * dt / (m_gas * cv);
+  T_gas += dTg;
+
+  // shell energy: m_shell * cp_shell * dT_shell/dt = q_conv - q_cond - q_rad - Qcool
+  const volume_shell = 4/3*Math.PI*(Math.pow(R,3) - Math.pow(R-t,3));
+  const rho_shell = 2700; // kg/m3
+  const m_shell = rho_shell * volume_shell;
+  const cp_shell = 900;
+  const dTs = (q_conv - q_cond - q_rad - Qcool) * dt / (Math.max(1e-6, m_shell * cp_shell));
+  T_shell += dTs;
+
+  // internal pressure via ideal gas: P = n R T / V
+  const P_internal = n * Rgas * T_gas / V;
+  const P_external = p_stag; // approximate stagnation
+
+  // structural check using thin-wall hoop stress (sphere): sigma_hoop = (P_diff * R) / (2 t)
+  const P_diff_in = P_internal - P_external; // positive => internal > external
+  const P_diff_out = P_external - P_internal; // positive => external > internal
+  const sigma_hoop_in = Math.abs(P_diff_in) * R / (2 * t);
+
+  // failure conditions
+  let failed = false; let failReason = '';
+  if(sigma_hoop_in > materialYield){ failed = true; failReason = 'כשל מבני: מאמץ דופן גבוה מדי — קריסה/התפוצצות'; }
+  if(T_shell > 2000){ failed = true; failReason = 'כשל תרמי: הטמפרטורה בדופן גבוהה מדי'; }
+  if(alt<=0 && !failed){
+    // safe landing heuristic
+    if(T_gas - 273.15 > 120 || Math.abs(P_internal) > materialYield*0.9){ failed = true; failReason = 'נחיתה אך עם נזק'; }
+  }
+
+  // dynamics: simple drag reduces speed
+  const Cd = 1.2; // sphere
+  const drag = 0.5 * rho * Cd * area * v*v;
+  const mass_total = Math.max(100, m_shell + m_gas + 100); // rough
+  const a = -drag / mass_total;
+  // update velocity and altitude
+  const dv = a * dt;
+  const newV = Math.max(0, v + dv);
+  const dz = newV * dt;
+  alt = Math.max(0, alt - dz);
+
+  // update UI
+  el('altVal').textContent = Math.round(alt);
+  el('velDisplay').textContent = Math.round(newV);
+  el('tempDisplay').textContent = (T_gas - 273.15).toFixed(1);
+  el('pIntDisplay').textContent = Math.round(P_internal);
+  el('pExtDisplay').textContent = Math.round(P_external);
+  el('hoopDisplay').textContent = Math.round(sigma_hoop_in);
+
+  // status
+  if(failed){ running = false; el('statusMsg').textContent = '❌ ' + failReason; el('statusMsg').classList.add('warning'); }
+  else if(alt<=0){ running = false; el('statusMsg').textContent = '✅ הצלחה — נחתו על המים'; }
+  else { el('statusMsg').textContent = 'במהלך ירידה...'; }
+
+  return {T_gas, T_shell, P_internal, P_external, sigma_hoop_in, alt, v: newV};
+}
+
+// animation loop
+let last = null;
+function loop(ts){
+  if(!last) last = ts; const dt = Math.min(0.05, (ts-last)/1000); last = ts;
+  if(running){
+    // simulate using current inputs; note: velocity input is treated as initial/controlled value
+    // we will read velocity input as desired initial velocity but then let dynamics change it
+    const res = simulateStep(dt);
+    draw(res);
+  }
+  requestAnimationFrame(loop);
+}
+
+function draw(res){
+  // simple visualization: circle color by shell temp
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  const Rpx = canvas.width/2;
+  const norm = Math.min(1, Math.max(0, (res.T_shell - 273)/1000));
+  const r = Math.round(255*norm), g = Math.round(120*(1-norm));
+  ctx.fillStyle = `rgb(${r},${g},40)`;
+  ctx.beginPath(); ctx.arc(Rpx, canvas.height/2, 50,0,2*Math.PI); ctx.fill();
+  // text overlay
+  ctx.fillStyle = '#042028'; ctx.font='12px system-ui'; ctx.fillText('Tᵢ='+ (res.T_gas-273.15).toFixed(1)+'°C',10,20);
+}
+
+// controls
+el('startBtn').addEventListener('click',()=>{
+  // initialize states from inputs
+  alt = 120000;
+  T_gas = parseFloat(el('tempInit').value) + 273.15;
+  T_shell = T_gas;
+  running = true; last = null; el('statusMsg').textContent='בתחילת ירידה...'; el('statusMsg').classList.remove('warning');
+});
+el('pauseBtn').addEventListener('click',()=>{ running = !running; el('statusMsg').textContent = running? 'מריץ...' : 'מושהה'; });
+el('resetBtn').addEventListener('click',()=>{ running=false; alt=120000; T_gas = parseFloat(el('tempInit').value)+273.15; T_shell=T_gas; el('statusMsg').textContent='מוכן'; updateUI(); draw({T_shell:T_shell}); });
+
+updateUI(); draw({T_shell:T_shell}); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
